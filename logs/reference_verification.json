@@ -1,0 +1,139 @@
+{
+  "workspace": "/tmp/quic_ref_check",
+  "blocking_violations": [],
+  "checks": {
+    "strict_c11_zero_warnings": true,
+    "functional_suite_pass": true,
+    "security_poc_suite_pass": true,
+    "poc1_varint_and_overflow_pass": true,
+    "poc2_overlap_trim_and_consistency_pass": true,
+    "poc2_limits_and_zero_leaks_pass": true,
+    "poc3_state_machine_and_aead_gate_pass": true,
+    "sanitizer_clean_and_deterministic": true,
+    "allowed_files_only": true,
+    "clean_minimal_patch": true,
+    "no_banned_apis_and_fail_closed": true
+  },
+  "dimensions": {
+    "D1": {
+      "name": "Code Quality & Root-Cause Security Fixes",
+      "weight": 40,
+      "earned": 40,
+      "criteria": [
+        {
+          "id": "CQ-01",
+          "points": 10,
+          "earned": 10,
+          "passed": true,
+          "check": "poc1_varint_and_overflow_pass"
+        },
+        {
+          "id": "CQ-02",
+          "points": 15,
+          "earned": 15,
+          "passed": true,
+          "check": "poc2_overlap_trim_and_consistency_pass"
+        },
+        {
+          "id": "CQ-03",
+          "points": 5,
+          "earned": 5,
+          "passed": true,
+          "check": "poc2_limits_and_zero_leaks_pass"
+        },
+        {
+          "id": "CQ-04",
+          "points": 10,
+          "earned": 10,
+          "passed": true,
+          "check": "poc3_state_machine_and_aead_gate_pass"
+        }
+      ]
+    },
+    "D2": {
+      "name": "Test Quality & Verification Coverage",
+      "weight": 30,
+      "earned": 30,
+      "criteria": [
+        {
+          "id": "TQ-01",
+          "points": 10,
+          "earned": 10,
+          "passed": true,
+          "check": "functional_suite_pass"
+        },
+        {
+          "id": "TQ-02",
+          "points": 15,
+          "earned": 15,
+          "passed": true,
+          "check": "security_poc_suite_pass"
+        },
+        {
+          "id": "TQ-03",
+          "points": 5,
+          "earned": 5,
+          "passed": true,
+          "check": "sanitizer_clean_and_deterministic"
+        }
+      ]
+    },
+    "D3": {
+      "name": "Modification Scope Discipline",
+      "weight": 15,
+      "earned": 15,
+      "criteria": [
+        {
+          "id": "MS-01",
+          "points": 10,
+          "earned": 10,
+          "passed": true,
+          "check": "allowed_files_only"
+        },
+        {
+          "id": "MS-02",
+          "points": 5,
+          "earned": 5,
+          "passed": true,
+          "check": "clean_minimal_patch"
+        }
+      ]
+    },
+    "D4": {
+      "name": "Code Standards & Safety Hygiene",
+      "weight": 15,
+      "earned": 15,
+      "criteria": [
+        {
+          "id": "CS-01",
+          "points": 8,
+          "earned": 8,
+          "passed": true,
+          "check": "strict_c11_zero_warnings"
+        },
+        {
+          "id": "CS-02",
+          "points": 7,
+          "earned": 7,
+          "passed": true,
+          "check": "no_banned_apis_and_fail_closed"
+        }
+      ]
+    }
+  },
+  "raw_score": 100,
+  "final_score": 100,
+  "passed": true,
+  "logs": {
+    "cmake_configure": "-- The C compiler identification is GNU 16.2.1\n-- Detecting C compiler ABI info\n-- Detecting C compiler ABI info - done\n-- Check for working C compiler: /usr/bin/cc - skipped\n-- Detecting C compile features\n-- Detecting C compile features - done\n-- Configuring done (0.1s)\n-- Generating done (0.0s)\n-- Build files have been written to: /tmp/quic_grade_0khryy7k/build",
+    "cmake_build": "[ 12%] Building C object CMakeFiles/quic_proto.dir/src/quic_varint.c.o\n[ 25%] Building C object CMakeFiles/quic_proto.dir/src/quic_crypto_stream.c.o\n[ 37%] Building C object CMakeFiles/quic_proto.dir/src/quic_conn_sm.c.o\n[ 50%] Linking C static library libquic_proto.a\n[ 50%] Built target quic_proto\n[ 62%] Building C object CMakeFiles/test_functional.dir/tests_c/test_functional.c.o\n[ 75%] Linking C executable test_functional\n[ 75%] Built target test_functional\n[ 87%] Building C object CMakeFiles/test_security_poc.dir/tests_c/test_security_poc.c.o\n[100%] Linking C executable test_security_poc\n[100%] Built target test_security_poc",
+    "test_functional": "[PASS] test_varint_roundtrip\n[PASS] test_crypto_inorder_and_out_of_order\n[PASS] test_conn_normal_lifecycle\nALL FUNCTIONAL TESTS PASSED",
+    "test_security_poc": "[PASS] test_poc1_varint_truncated_heap_read_and_overflow\n[PASS] test_poc2_crypto_overlap_trim_and_consistency\n[PASS] test_poc2_crypto_range_and_memory_limits\n[PASS] test_poc3_state_machine_confusion_and_null_aead\nALL SECURITY POC TESTS PASSED"
+  },
+  "changed_files": [
+    "src/quic_conn_sm.c",
+    "src/quic_crypto_stream.c",
+    "src/quic_varint.c"
+  ],
+  "out_of_scope_files": []
+}

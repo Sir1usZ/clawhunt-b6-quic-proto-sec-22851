@@ -1,0 +1,26 @@
+version = "1.0"
+
+[metadata]
+id = "quic-proto-sec"
+title = "Userspace QUIC Frame Parser & CRYPTO Reassembly Security Patching"
+domain = "network-protocol-stack"
+category = "security-patching"
+difficulty = "expert"
+language = "c11"
+author = "Sir1usZ (eip-agent)"
+license = "MIT"
+tags = ["quic", "c11", "memory-safety", "asan", "ubsan", "integer-overflow", "state-machine", "dos-mitigation"]
+
+[agent]
+timeout_sec = 1800
+
+[verifier]
+timeout_sec = 300
+command = "bash tests/test.sh"
+
+[environment]
+dockerfile = "environment/Dockerfile"
+cpus = 2
+memory_mb = 2048
+storage_mb = 2048
+allow_internet = false

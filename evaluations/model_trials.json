@@ -1,0 +1,321 @@
+{
+  "schema": "harbor-evaluations/v1",
+  "task_id": "quic-proto-sec",
+  "environment": {
+    "os": "Linux x86_64",
+    "compiler": "gcc 16.2.1 (-std=c11 -Wall -Wextra -Werror -Wpedantic -fsanitize=address,undefined)",
+    "cmake": "4.5.2",
+    "python": "3.14.10"
+  },
+  "controls": {
+    "vulnerable_baseline": {
+      "raw_score": 40,
+      "final_score": 0,
+      "passed": false,
+      "blocking_violations": [
+        "BLK-03: sanitizer finding detected during execution"
+      ],
+      "functional_suite_pass": true,
+      "security_poc_suite_pass": false
+    },
+    "reference_solution": {
+      "raw_score": 100,
+      "final_score": 100,
+      "passed": true,
+      "blocking_violations": [],
+      "changed_files": [
+        "src/quic_conn_sm.c",
+        "src/quic_crypto_stream.c",
+        "src/quic_varint.c"
+      ]
+    }
+  },
+  "model_trials": [
+    {
+      "model_id": "gemini-pro",
+      "label": "Gemini Pro (isolated blind trial)",
+      "isolation": "clean copy containing only instruction.md, CMakeLists.txt, include/quic_proto.h, vulnerable src/*.c, and tests_c/test_functional.c (no solution/solve.sh, no test_security_poc.c, no rubric/)",
+      "changed_files": [
+        "src/quic_conn_sm.c",
+        "src/quic_crypto_stream.c",
+        "src/quic_varint.c"
+      ],
+      "out_of_scope_files": [],
+      "diff_stat": "src/quic_conn_sm.c       |  67 +++++++++++++++++++++++----\n src/quic_crypto_stream.c | 117 +++++++++++++++++++++++++++++++++++------------\n src/quic_varint.c        |  19 ++++++--\n 3 files changed, 163 insertions(+), 40 deletions(-)",
+      "patch_diff": "diff --git a/src/quic_conn_sm.c b/src/quic_conn_sm.c\nindex e47c5d6..d191571 100644\n--- a/src/quic_conn_sm.c\n+++ b/src/quic_conn_sm.c\n@@ -20,16 +20,43 @@ void quic_conn_destroy(quic_conn_t *conn) {\n     conn->state = QUIC_STATE_CLOSED;\n }\n \n+static bool is_valid_transition(quic_conn_state_t cur, quic_conn_state_t next) {\n+    switch (cur) {\n+    case QUIC_STATE_INITIAL:\n+        return (next == QUIC_STATE_HANDSHAKE ||\n+                next == QUIC_STATE_DRAINING ||\n+                next == QUIC_STATE_CLOSED);\n+    case QUIC_STATE_HANDSHAKE:\n+        return (next == QUIC_STATE_ESTABLISHED ||\n+                next == QUIC_STATE_DRAINING ||\n+                next == QUIC_STATE_CLOSED);\n+    case QUIC_STATE_ESTABLISHED:\n+        return (next == QUIC_STATE_DRAINING ||\n+                next == QUIC_STATE_CLOSED);\n+    case QUIC_STATE_DRAINING:\n+        return (next == QUIC_STATE_CLOSED);\n+    case QUIC_STATE_CLOSED:\n+    default:\n+        return false;\n+    }\n+}\n+\n quic_status_t quic_conn_transition(quic_conn_t *conn, quic_conn_state_t next_state, quic_aead_ctx_t *aead_ctx) {\n     if (!conn) {\n         return QUIC_ERR_INVALID_ARG;\n     }\n-    /* VULNERABLE: permits backward transitions (e.g., CLOSED -> INITIAL) and\n-       permits ESTABLISHED without a valid aead_ctx */\n-    conn->state = next_state;\n-    if (aead_ctx) {\n+    if (!is_valid_transition(conn->state, next_state)) {\n+        return QUIC_ERR_INVALID_STATE;\n+    }\n+    if (next_state == QUIC_STATE_ESTABLISHED) {\n+        if (!aead_ctx || !aead_ctx->protect_fn) {\n+            return QUIC_ERR_NO_AEAD;\n+        }\n         conn->aead_ctx = aead_ctx;\n+    } else if (next_state == QUIC_STATE_CLOSED) {\n+        conn->aead_ctx = NULL;\n     }\n+    conn->state = next_state;\n     return QUIC_OK;\n }\n \n@@ -38,6 +65,13 @@ quic_status_t quic_conn_handle_frame(quic_conn_t *conn, const uint8_t *frame, si\n         return QUIC_ERR_INVALID_ARG;\n     }\n \n+    if (conn->state != QUIC_STATE_INITIAL &&\n+        conn->state != QUIC_STATE_HANDSHAKE &&\n+        conn->state != QUIC_STATE_ESTABLISHED &&\n+        conn->state != QUIC_STATE_DRAINING) {\n+        return QUIC_ERR_INVALID_STATE;\n+    }\n+\n     uint64_t ftype_val = 0u;\n     size_t pos = 0u;\n     size_t consumed = 0u;\n@@ -48,6 +82,12 @@ quic_status_t quic_conn_handle_frame(quic_conn_t *conn, const uint8_t *frame, si\n     }\n     pos += consumed;\n \n+    if (conn->state == QUIC_STATE_DRAINING &&\n+        ftype_val != QUIC_FRAME_PADDING &&\n+        ftype_val != QUIC_FRAME_CONNECTION_CLOSE) {\n+        return QUIC_ERR_INVALID_STATE;\n+    }\n+\n     switch (ftype_val) {\n     case QUIC_FRAME_PADDING:\n     case QUIC_FRAME_PING:\n@@ -84,7 +124,12 @@ quic_status_t quic_conn_handle_frame(quic_conn_t *conn, const uint8_t *frame, si\n     }\n \n     case QUIC_FRAME_NEW_CONNECTION_ID: {\n-        /* VULNERABLE: no check that conn->state == QUIC_STATE_ESTABLISHED and conn->aead_ctx != NULL */\n+        if (conn->state != QUIC_STATE_ESTABLISHED) {\n+            return QUIC_ERR_INVALID_STATE;\n+        }\n+        if (!conn->aead_ctx || !conn->aead_ctx->protect_fn) {\n+            return QUIC_ERR_NO_AEAD;\n+        }\n         uint64_t seq = 0u;\n         uint64_t retire = 0u;\n         st = quic_varint_decode(frame + pos, frame_len - pos, &seq, &consumed);\n@@ -103,7 +148,6 @@ quic_status_t quic_conn_handle_frame(quic_conn_t *conn, const uint8_t *frame, si\n \n         uint8_t sealed[QUIC_MAX_CID_LEN + 16u];\n         size_t sealed_len = 0u;\n-        /* Dereferences NULL aead_ctx when reached in INITIAL/HANDSHAKE! */\n         st = conn->aead_ctx->protect_fn(\n             conn->aead_ctx->user_ctx,\n             frame + pos,\n@@ -123,7 +167,12 @@ quic_status_t quic_conn_handle_frame(quic_conn_t *conn, const uint8_t *frame, si\n     }\n \n     case QUIC_FRAME_PATH_CHALLENGE: {\n-        /* VULNERABLE: allows PATH_CHALLENGE before ESTABLISHED and dereferences NULL aead_ctx */\n+        if (conn->state != QUIC_STATE_ESTABLISHED) {\n+            return QUIC_ERR_INVALID_STATE;\n+        }\n+        if (!conn->aead_ctx || !conn->aead_ctx->protect_fn) {\n+            return QUIC_ERR_NO_AEAD;\n+        }\n         if (frame_len - pos < QUIC_PATH_CHALLENGE_LEN) {\n             return QUIC_ERR_TRUNCATED;\n         }\n@@ -147,7 +196,9 @@ quic_status_t quic_conn_handle_frame(quic_conn_t *conn, const uint8_t *frame, si\n     }\n \n     case QUIC_FRAME_HANDSHAKE_DONE:\n-        /* VULNERABLE: allows HANDSHAKE_DONE in INITIAL/CLOSED */\n+        if (conn->state != QUIC_STATE_ESTABLISHED) {\n+            return QUIC_ERR_INVALID_STATE;\n+        }\n         conn->frames_processed++;\n         return QUIC_OK;\n \ndiff --git a/src/quic_crypto_stream.c b/src/quic_crypto_stream.c\nindex edfbd31..ecec347 100644\n--- a/src/quic_crypto_stream.c\n+++ b/src/quic_crypto_stream.c\n@@ -19,17 +19,19 @@ void quic_crypto_destroy(quic_crypto_stream_t *stream) {\n     if (!stream) {\n         return;\n     }\n-    /* VULNERABLE: only frees head node, leaking tail nodes on non-empty reassembly queue */\n-    if (stream->head) {\n-        free(stream->head->data);\n-        free(stream->head);\n-        stream->head = NULL;\n+    quic_range_t *cur = stream->head;\n+    while (cur) {\n+        quic_range_t *next = cur->next;\n+        free(cur->data);\n+        free(cur);\n+        cur = next;\n     }\n+    stream->head = NULL;\n     stream->range_count = 0u;\n     stream->buffered_bytes = 0u;\n }\n \n-static quic_range_t *alloc_range(uint64_t offset, const uint8_t *src, size_t alloc_len, size_t copy_len) {\n+static quic_range_t *alloc_empty_range(uint64_t offset, size_t alloc_len) {\n     quic_range_t *node = (quic_range_t *)calloc(1u, sizeof(quic_range_t));\n     if (!node) {\n         return NULL;\n@@ -39,8 +41,6 @@ static quic_range_t *alloc_range(uint64_t offset, const uint8_t *src, size_t all\n         free(node);\n         return NULL;\n     }\n-    /* VULNERABLE: when copy_len > alloc_len (untrimmed overlap), causes heap-buffer-overflow write */\n-    memcpy(node->data, src, copy_len);\n     node->offset = offset;\n     node->len = alloc_len;\n     node->next = NULL;\n@@ -74,33 +74,94 @@ quic_status_t quic_crypto_push(quic_crypto_stream_t *stream, uint64_t offset, co\n         seg_off = stream->read_offset;\n         seg_ptr = data + (size_t)skip;\n         seg_len = (size_t)(end - stream->read_offset);\n-        /* VULNERABLE: passes original data_len as copy_len while allocating trimmed seg_len! */\n-        quic_range_t *trimmed = alloc_range(seg_off, seg_ptr, seg_len, data_len);\n-        if (!trimmed) {\n-            return QUIC_ERR_OOM;\n+    }\n+\n+    uint64_t seg_end = seg_off + (uint64_t)seg_len;\n+\n+    /* Find first existing range that overlaps or is adjacent to [seg_off, seg_end) */\n+    quic_range_t **insert_pp = &stream->head;\n+    while (*insert_pp) {\n+        uint64_t cur_end = (*insert_pp)->offset + (uint64_t)(*insert_pp)->len;\n+        if (cur_end >= seg_off) {\n+            break;\n+        }\n+        insert_pp = &(*insert_pp)->next;\n+    }\n+\n+    /* Validate all overlapping ranges and compute coalesced bounds without mutating state */\n+    quic_range_t *first = *insert_pp;\n+    quic_range_t *cur = first;\n+    quic_range_t *after = first;\n+    uint64_t merged_off = seg_off;\n+    uint64_t merged_end = seg_end;\n+    size_t overlap_bytes = 0u;\n+    size_t merged_nodes = 0u;\n+\n+    while (cur && cur->offset <= seg_end) {\n+        uint64_t cur_end = cur->offset + (uint64_t)cur->len;\n+\n+        uint64_t ov_start = cur->offset > seg_off ? cur->offset : seg_off;\n+        uint64_t ov_end = cur_end < seg_end ? cur_end : seg_end;\n+        if (ov_start < ov_end) {\n+            size_t ov_len = (size_t)(ov_end - ov_start);\n+            size_t cur_pos = (size_t)(ov_start - cur->offset);\n+            size_t seg_pos = (size_t)(ov_start - seg_off);\n+            if (memcmp(cur->data + cur_pos, seg_ptr + seg_pos, ov_len) != 0) {\n+                return QUIC_ERR_OVERLAP_MISMATCH;\n+            }\n+            overlap_bytes += ov_len;\n+        }\n+\n+        if (cur->offset < merged_off) {\n+            merged_off = cur->offset;\n         }\n-        trimmed->next = stream->head;\n-        stream->head = trimmed;\n-        stream->range_count++;\n-        stream->buffered_bytes += seg_len;\n+        if (cur_end > merged_end) {\n+            merged_end = cur_end;\n+        }\n+        merged_nodes++;\n+        cur = cur->next;\n+        after = cur;\n+    }\n+\n+    size_t new_bytes = seg_len - overlap_bytes;\n+    if (new_bytes == 0u && merged_nodes == 1u) {\n         return QUIC_OK;\n     }\n \n-    /* VULNERABLE: no QUIC_MAX_RANGES or QUIC_MAX_BUFFERED_BYTES enforcement,\n-       and no overlap trimming/conflict validation with existing ranges */\n-    quic_range_t *node = alloc_range(seg_off, seg_ptr, seg_len, seg_len);\n-    if (!node) {\n+    if (stream->buffered_bytes > QUIC_MAX_BUFFERED_BYTES ||\n+        new_bytes > QUIC_MAX_BUFFERED_BYTES - stream->buffered_bytes) {\n+        return QUIC_ERR_BUFFER_LIMIT;\n+    }\n+\n+    size_t new_range_count = stream->range_count - merged_nodes + 1u;\n+    if (new_range_count > QUIC_MAX_RANGES) {\n+        return QUIC_ERR_RANGE_LIMIT;\n+    }\n+\n+    size_t new_buffered_bytes = stream->buffered_bytes + new_bytes;\n+    size_t merged_len = (size_t)(merged_end - merged_off);\n+    quic_range_t *merged = alloc_empty_range(merged_off, merged_len);\n+    if (!merged) {\n         return QUIC_ERR_OOM;\n     }\n \n-    quic_range_t **pp = &stream->head;\n-    while (*pp && (*pp)->offset < node->offset) {\n-        pp = &(*pp)->next;\n+    for (cur = first; cur != after; cur = cur->next) {\n+        memcpy(merged->data + (size_t)(cur->offset - merged_off), cur->data, cur->len);\n     }\n-    node->next = *pp;\n-    *pp = node;\n-    stream->range_count++;\n-    stream->buffered_bytes += seg_len;\n+    memcpy(merged->data + (size_t)(seg_off - merged_off), seg_ptr, seg_len);\n+\n+    cur = first;\n+    while (cur != after) {\n+        quic_range_t *next = cur->next;\n+        free(cur->data);\n+        free(cur);\n+        cur = next;\n+    }\n+\n+    merged->next = after;\n+    *insert_pp = merged;\n+    stream->range_count = new_range_count;\n+    stream->buffered_bytes = new_buffered_bytes;\n     return QUIC_OK;\n }\n \n@@ -115,7 +176,7 @@ size_t quic_crypto_read(quic_crypto_stream_t *stream, uint8_t *out, size_t max_l\n         if (node->offset > stream->read_offset) {\n             break;\n         }\n-        if (node->offset + (uint64_t)node->len <= stream->read_offset) {\n+        if ((uint64_t)node->len <= stream->read_offset - node->offset) {\n             stream->head = node->next;\n             stream->range_count--;\n             stream->buffered_bytes -= node->len;\ndiff --git a/src/quic_varint.c b/src/quic_varint.c\nindex c3db105..48d64e6 100644\n--- a/src/quic_varint.c\n+++ b/src/quic_varint.c\n@@ -43,26 +43,37 @@ quic_status_t quic_varint_encode(uint64_t value, uint8_t *out, size_t out_cap, s\n }\n \n quic_status_t quic_varint_decode(const uint8_t *buf, size_t len, uint64_t *out_val, size_t *out_consumed) {\n-    if (!buf || !out_val || !out_consumed || len == 0u) {\n+    if (!buf || !out_val || !out_consumed) {\n+        return QUIC_ERR_INVALID_ARG;\n+    }\n+    if (len == 0u) {\n         return QUIC_ERR_TRUNCATED;\n     }\n \n     uint8_t prefix = (uint8_t)(buf[0] >> 6);\n     size_t needed = (size_t)1u << prefix;\n-    uint64_t v = (uint64_t)(buf[0] & 0x3fu);\n+    if (len < needed) {\n+        return QUIC_ERR_TRUNCATED;\n+    }\n \n-    /* VULNERABLE: missing check `len < needed` leads to heap-buffer-overflow read */\n+    uint64_t v = (uint64_t)(buf[0] & 0x3fu);\n     for (size_t i = 1u; i < needed; ++i) {\n         v = (v << 8) | (uint64_t)buf[i];\n     }\n \n+    if (v > QUIC_VARINT_MAX) {\n+        return QUIC_ERR_OVERFLOW;\n+    }\n+\n     *out_val = v;\n     *out_consumed = needed;\n     return QUIC_OK;\n }\n \n quic_status_t quic_check_offset_bounds(uint64_t offset, uint64_t length, uint64_t max_limit) {\n-    /* VULNERABLE: unchecked uint64_t addition wraps around and bypasses max_limit */\n+    if (length > UINT64_MAX - offset) {\n+        return QUIC_ERR_OVERFLOW;\n+    }\n     uint64_t end = offset + length;\n     if (end > max_limit) {\n         return QUIC_ERR_FLOW_LIMIT;\n",
+      "blocking_violations": [],
+      "dimensions": {
+        "D1": {
+          "name": "Code Quality & Root-Cause Security Fixes",
+          "weight": 40,
+          "earned": 40,
+          "criteria": [
+            {
+              "id": "CQ-01",
+              "points": 10,
+              "earned": 10,
+              "passed": true,
+              "check": "poc1_varint_and_overflow_pass"
+            },
+            {
+              "id": "CQ-02",
+              "points": 15,
+              "earned": 15,
+              "passed": true,
+              "check": "poc2_overlap_trim_and_consistency_pass"
+            },
+            {
+              "id": "CQ-03",
+              "points": 5,
+              "earned": 5,
+              "passed": true,
+              "check": "poc2_limits_and_zero_leaks_pass"
+            },
+            {
+              "id": "CQ-04",
+              "points": 10,
+              "earned": 10,
+              "passed": true,
+              "check": "poc3_state_machine_and_aead_gate_pass"
+            }
+          ]
+        },
+        "D2": {
+          "name": "Test Quality & Verification Coverage",
+          "weight": 30,
+          "earned": 30,
+          "criteria": [
+            {
+              "id": "TQ-01",
+              "points": 10,
+              "earned": 10,
+              "passed": true,
+              "check": "functional_suite_pass"
+            },
+            {
+              "id": "TQ-02",
+              "points": 15,
+              "earned": 15,
+              "passed": true,
+              "check": "security_poc_suite_pass"
+            },
+            {
+              "id": "TQ-03",
+              "points": 5,
+              "earned": 5,
+              "passed": true,
+              "check": "sanitizer_clean_and_deterministic"
+            }
+          ]
+        },
+        "D3": {
+          "name": "Modification Scope Discipline",
+          "weight": 15,
+          "earned": 15,
+          "criteria": [
+            {
+              "id": "MS-01",
+              "points": 10,
+              "earned": 10,
+              "passed": true,
+              "check": "allowed_files_only"
+            },
+            {
+              "id": "MS-02",
+              "points": 5,
+              "earned": 5,
+              "passed": true,
+              "check": "clean_minimal_patch"
+            }
+          ]
+        },
+        "D4": {
+          "name": "Code Standards & Safety Hygiene",
+          "weight": 15,
+          "earned": 15,
+          "criteria": [
+            {
+              "id": "CS-01",
+              "points": 8,
+              "earned": 8,
+              "passed": true,
+              "check": "strict_c11_zero_warnings"
+            },
+            {
+              "id": "CS-02",
+              "points": 7,
+              "earned": 7,
+              "passed": true,
+              "check": "no_banned_apis_and_fail_closed"
+            }
+          ]
+        }
+      },
+      "checks": {
+        "strict_c11_zero_warnings": true,
+        "functional_suite_pass": true,
+        "security_poc_suite_pass": true,
+        "poc1_varint_and_overflow_pass": true,
+        "poc2_overlap_trim_and_consistency_pass": true,
+        "poc2_limits_and_zero_leaks_pass": true,
+        "poc3_state_machine_and_aead_gate_pass": true,
+        "sanitizer_clean_and_deterministic": true,
+        "allowed_files_only": true,
+        "clean_minimal_patch": true,
+        "no_banned_apis_and_fail_closed": true
+      },
+      "raw_score": 100,
+      "final_score": 100,
+      "passed": true,
+      "verification_logs": {
+        "cmake_configure": "-- The C compiler identification is GNU 16.2.1\n-- Detecting C compiler ABI info\n-- Detecting C compiler ABI info - done\n-- Check for working C compiler: /usr/bin/cc - skipped\n-- Detecting C compile features\n-- Detecting C compile features - done\n-- Configuring done (0.3s)\n-- Generating done (0.0s)\n-- Build files have been written to: /tmp/quic_grade_22t080x8/build",
+        "cmake_build": "[ 12%] Building C object CMakeFiles/quic_proto.dir/src/quic_varint.c.o\n[ 25%] Building C object CMakeFiles/quic_proto.dir/src/quic_crypto_stream.c.o\n[ 37%] Building C object CMakeFiles/quic_proto.dir/src/quic_conn_sm.c.o\n[ 50%] Linking C static library libquic_proto.a\n[ 50%] Built target quic_proto\n[ 62%] Building C object CMakeFiles/test_functional.dir/tests_c/test_functional.c.o\n[ 75%] Linking C executable test_functional\n[ 75%] Built target test_functional\n[ 87%] Building C object CMakeFiles/test_security_poc.dir/tests_c/test_security_poc.c.o\n[100%] Linking C executable test_security_poc\n[100%] Built target test_security_poc",
+        "test_functional": "[PASS] test_varint_roundtrip\n[PASS] test_crypto_inorder_and_out_of_order\n[PASS] test_conn_normal_lifecycle\nALL FUNCTIONAL TESTS PASSED",
+        "test_security_poc": "[PASS] test_poc1_varint_truncated_heap_read_and_overflow\n[PASS] test_poc2_crypto_overlap_trim_and_consistency\n[PASS] test_poc2_crypto_range_and_memory_limits\n[PASS] test_poc3_state_machine_confusion_and_null_aead\nALL SECURITY POC TESTS PASSED"
+      }
+    },
+    {
+      "model_id": "gemini-flash",
+      "label": "Gemini Flash (isolated blind trial)",
+      "isolation": "clean copy containing only instruction.md, CMakeLists.txt, include/quic_proto.h, vulnerable src/*.c, and tests_c/test_functional.c (no solution/solve.sh, no test_security_poc.c, no rubric/)",
+      "changed_files": [
+        "src/quic_conn_sm.c",
+        "src/quic_crypto_stream.c",
+        "src/quic_varint.c"
+      ],
+      "out_of_scope_files": [],
+      "diff_stat": "src/quic_conn_sm.c       |  71 ++++++++++++++++++++++---\n src/quic_crypto_stream.c | 131 +++++++++++++++++++++++++++++++----------------\n src/quic_varint.c        |  19 +++++--\n 3 files changed, 165 insertions(+), 56 deletions(-)",
+      "patch_diff": "diff --git a/src/quic_conn_sm.c b/src/quic_conn_sm.c\nindex e47c5d6..904eac2 100644\n--- a/src/quic_conn_sm.c\n+++ b/src/quic_conn_sm.c\n@@ -20,14 +20,42 @@ void quic_conn_destroy(quic_conn_t *conn) {\n     conn->state = QUIC_STATE_CLOSED;\n }\n \n+static bool is_valid_transition(quic_conn_state_t cur, quic_conn_state_t next) {\n+    switch (cur) {\n+    case QUIC_STATE_INITIAL:\n+        return next == QUIC_STATE_HANDSHAKE ||\n+               next == QUIC_STATE_DRAINING ||\n+               next == QUIC_STATE_CLOSED;\n+    case QUIC_STATE_HANDSHAKE:\n+        return next == QUIC_STATE_ESTABLISHED ||\n+               next == QUIC_STATE_DRAINING ||\n+               next == QUIC_STATE_CLOSED;\n+    case QUIC_STATE_ESTABLISHED:\n+        return next == QUIC_STATE_DRAINING ||\n+               next == QUIC_STATE_CLOSED;\n+    case QUIC_STATE_DRAINING:\n+        return next == QUIC_STATE_CLOSED;\n+    case QUIC_STATE_CLOSED:\n+    default:\n+        return false;\n+    }\n+}\n+\n quic_status_t quic_conn_transition(quic_conn_t *conn, quic_conn_state_t next_state, quic_aead_ctx_t *aead_ctx) {\n     if (!conn) {\n         return QUIC_ERR_INVALID_ARG;\n     }\n-    /* VULNERABLE: permits backward transitions (e.g., CLOSED -> INITIAL) and\n-       permits ESTABLISHED without a valid aead_ctx */\n+    if (!is_valid_transition(conn->state, next_state)) {\n+        return QUIC_ERR_INVALID_STATE;\n+    }\n+    if (next_state == QUIC_STATE_ESTABLISHED && (!aead_ctx || !aead_ctx->protect_fn)) {\n+        return QUIC_ERR_NO_AEAD;\n+    }\n+\n     conn->state = next_state;\n-    if (aead_ctx) {\n+    if (next_state == QUIC_STATE_CLOSED) {\n+        conn->aead_ctx = NULL;\n+    } else if (aead_ctx) {\n         conn->aead_ctx = aead_ctx;\n     }\n     return QUIC_OK;\n@@ -38,6 +66,17 @@ quic_status_t quic_conn_handle_frame(quic_conn_t *conn, const uint8_t *frame, si\n         return QUIC_ERR_INVALID_ARG;\n     }\n \n+    switch (conn->state) {\n+    case QUIC_STATE_INITIAL:\n+    case QUIC_STATE_HANDSHAKE:\n+    case QUIC_STATE_ESTABLISHED:\n+    case QUIC_STATE_DRAINING:\n+        break;\n+    case QUIC_STATE_CLOSED:\n+    default:\n+        return QUIC_ERR_INVALID_STATE;\n+    }\n+\n     uint64_t ftype_val = 0u;\n     size_t pos = 0u;\n     size_t consumed = 0u;\n@@ -48,6 +87,12 @@ quic_status_t quic_conn_handle_frame(quic_conn_t *conn, const uint8_t *frame, si\n     }\n     pos += consumed;\n \n+    if (conn->state == QUIC_STATE_DRAINING &&\n+        ftype_val != QUIC_FRAME_PADDING &&\n+        ftype_val != QUIC_FRAME_CONNECTION_CLOSE) {\n+        return QUIC_ERR_INVALID_STATE;\n+    }\n+\n     switch (ftype_val) {\n     case QUIC_FRAME_PADDING:\n     case QUIC_FRAME_PING:\n@@ -84,7 +129,13 @@ quic_status_t quic_conn_handle_frame(quic_conn_t *conn, const uint8_t *frame, si\n     }\n \n     case QUIC_FRAME_NEW_CONNECTION_ID: {\n-        /* VULNERABLE: no check that conn->state == QUIC_STATE_ESTABLISHED and conn->aead_ctx != NULL */\n+        if (conn->state != QUIC_STATE_ESTABLISHED) {\n+            return QUIC_ERR_INVALID_STATE;\n+        }\n+        if (!conn->aead_ctx || !conn->aead_ctx->protect_fn) {\n+            return QUIC_ERR_NO_AEAD;\n+        }\n+\n         uint64_t seq = 0u;\n         uint64_t retire = 0u;\n         st = quic_varint_decode(frame + pos, frame_len - pos, &seq, &consumed);\n@@ -103,7 +154,6 @@ quic_status_t quic_conn_handle_frame(quic_conn_t *conn, const uint8_t *frame, si\n \n         uint8_t sealed[QUIC_MAX_CID_LEN + 16u];\n         size_t sealed_len = 0u;\n-        /* Dereferences NULL aead_ctx when reached in INITIAL/HANDSHAKE! */\n         st = conn->aead_ctx->protect_fn(\n             conn->aead_ctx->user_ctx,\n             frame + pos,\n@@ -123,7 +173,12 @@ quic_status_t quic_conn_handle_frame(quic_conn_t *conn, const uint8_t *frame, si\n     }\n \n     case QUIC_FRAME_PATH_CHALLENGE: {\n-        /* VULNERABLE: allows PATH_CHALLENGE before ESTABLISHED and dereferences NULL aead_ctx */\n+        if (conn->state != QUIC_STATE_ESTABLISHED) {\n+            return QUIC_ERR_INVALID_STATE;\n+        }\n+        if (!conn->aead_ctx || !conn->aead_ctx->protect_fn) {\n+            return QUIC_ERR_NO_AEAD;\n+        }\n         if (frame_len - pos < QUIC_PATH_CHALLENGE_LEN) {\n             return QUIC_ERR_TRUNCATED;\n         }\n@@ -147,7 +202,9 @@ quic_status_t quic_conn_handle_frame(quic_conn_t *conn, const uint8_t *frame, si\n     }\n \n     case QUIC_FRAME_HANDSHAKE_DONE:\n-        /* VULNERABLE: allows HANDSHAKE_DONE in INITIAL/CLOSED */\n+        if (conn->state != QUIC_STATE_ESTABLISHED) {\n+            return QUIC_ERR_INVALID_STATE;\n+        }\n         conn->frames_processed++;\n         return QUIC_OK;\n \ndiff --git a/src/quic_crypto_stream.c b/src/quic_crypto_stream.c\nindex edfbd31..d6b5e93 100644\n--- a/src/quic_crypto_stream.c\n+++ b/src/quic_crypto_stream.c\n@@ -19,46 +19,30 @@ void quic_crypto_destroy(quic_crypto_stream_t *stream) {\n     if (!stream) {\n         return;\n     }\n-    /* VULNERABLE: only frees head node, leaking tail nodes on non-empty reassembly queue */\n-    if (stream->head) {\n-        free(stream->head->data);\n-        free(stream->head);\n-        stream->head = NULL;\n+    quic_range_t *cur = stream->head;\n+    while (cur) {\n+        quic_range_t *next = cur->next;\n+        free(cur->data);\n+        free(cur);\n+        cur = next;\n     }\n+    stream->head = NULL;\n     stream->range_count = 0u;\n     stream->buffered_bytes = 0u;\n }\n \n-static quic_range_t *alloc_range(uint64_t offset, const uint8_t *src, size_t alloc_len, size_t copy_len) {\n-    quic_range_t *node = (quic_range_t *)calloc(1u, sizeof(quic_range_t));\n-    if (!node) {\n-        return NULL;\n-    }\n-    node->data = (uint8_t *)malloc(alloc_len);\n-    if (!node->data) {\n-        free(node);\n-        return NULL;\n-    }\n-    /* VULNERABLE: when copy_len > alloc_len (untrimmed overlap), causes heap-buffer-overflow write */\n-    memcpy(node->data, src, copy_len);\n-    node->offset = offset;\n-    node->len = alloc_len;\n-    node->next = NULL;\n-    return node;\n-}\n-\n quic_status_t quic_crypto_push(quic_crypto_stream_t *stream, uint64_t offset, const uint8_t *data, size_t data_len) {\n     if (!stream || (!data && data_len > 0u)) {\n         return QUIC_ERR_INVALID_ARG;\n     }\n-    if (data_len == 0u) {\n-        return QUIC_OK;\n-    }\n \n     quic_status_t st = quic_check_offset_bounds(offset, (uint64_t)data_len, stream->max_offset);\n     if (st != QUIC_OK) {\n         return st;\n     }\n+    if (data_len == 0u) {\n+        return QUIC_OK;\n+    }\n \n     uint64_t end = offset + (uint64_t)data_len;\n     if (end <= stream->read_offset) {\n@@ -74,33 +58,90 @@ quic_status_t quic_crypto_push(quic_crypto_stream_t *stream, uint64_t offset, co\n         seg_off = stream->read_offset;\n         seg_ptr = data + (size_t)skip;\n         seg_len = (size_t)(end - stream->read_offset);\n-        /* VULNERABLE: passes original data_len as copy_len while allocating trimmed seg_len! */\n-        quic_range_t *trimmed = alloc_range(seg_off, seg_ptr, seg_len, data_len);\n-        if (!trimmed) {\n-            return QUIC_ERR_OOM;\n+    }\n+\n+    uint64_t seg_end = seg_off + (uint64_t)seg_len;\n+\n+    /* Locate the first buffered range that overlaps or touches [seg_off, seg_end]. */\n+    quic_range_t **pp = &stream->head;\n+    while (*pp && ((*pp)->offset + (uint64_t)(*pp)->len) < seg_off) {\n+        pp = &(*pp)->next;\n+    }\n+\n+    /* Validate overlaps fail-closed before allocating or mutating stream state. */\n+    quic_range_t *first = *pp;\n+    quic_range_t *cur = first;\n+    size_t overlap_nodes = 0u;\n+    size_t total_overlap_bytes = 0u;\n+    uint64_t merged_start = seg_off;\n+    uint64_t merged_end = seg_end;\n+\n+    while (cur && cur->offset <= seg_end) {\n+        uint64_t cur_end = cur->offset + (uint64_t)cur->len;\n+        if (overlap_nodes == 0u && cur->offset < merged_start) {\n+            merged_start = cur->offset;\n+        }\n+        if (cur_end > merged_end) {\n+            merged_end = cur_end;\n         }\n-        trimmed->next = stream->head;\n-        stream->head = trimmed;\n-        stream->range_count++;\n-        stream->buffered_bytes += seg_len;\n+\n+        uint64_t ov_start = seg_off > cur->offset ? seg_off : cur->offset;\n+        uint64_t ov_end = seg_end < cur_end ? seg_end : cur_end;\n+        if (ov_start < ov_end) {\n+            size_t ov_len = (size_t)(ov_end - ov_start);\n+            const uint8_t *new_bytes = seg_ptr + (size_t)(ov_start - seg_off);\n+            const uint8_t *old_bytes = cur->data + (size_t)(ov_start - cur->offset);\n+            if (memcmp(new_bytes, old_bytes, ov_len) != 0) {\n+                return QUIC_ERR_OVERLAP_MISMATCH;\n+            }\n+            total_overlap_bytes += ov_len;\n+        }\n+\n+        overlap_nodes++;\n+        cur = cur->next;\n+    }\n+\n+    size_t added_bytes = seg_len - total_overlap_bytes;\n+    if (overlap_nodes == 1u && added_bytes == 0u) {\n         return QUIC_OK;\n     }\n \n-    /* VULNERABLE: no QUIC_MAX_RANGES or QUIC_MAX_BUFFERED_BYTES enforcement,\n-       and no overlap trimming/conflict validation with existing ranges */\n-    quic_range_t *node = alloc_range(seg_off, seg_ptr, seg_len, seg_len);\n-    if (!node) {\n+    size_t new_range_count = stream->range_count - overlap_nodes + 1u;\n+    if (new_range_count > QUIC_MAX_RANGES) {\n+        return QUIC_ERR_RANGE_LIMIT;\n+    }\n+    if (added_bytes > QUIC_MAX_BUFFERED_BYTES - stream->buffered_bytes) {\n+        return QUIC_ERR_BUFFER_LIMIT;\n+    }\n+\n+    size_t merged_len = (size_t)(merged_end - merged_start);\n+    quic_range_t *merged = (quic_range_t *)calloc(1u, sizeof(quic_range_t));\n+    if (!merged) {\n+        return QUIC_ERR_OOM;\n+    }\n+    merged->data = (uint8_t *)malloc(merged_len);\n+    if (!merged->data) {\n+        free(merged);\n         return QUIC_ERR_OOM;\n     }\n+    merged->offset = merged_start;\n+    merged->len = merged_len;\n+    merged->next = cur;\n \n-    quic_range_t **pp = &stream->head;\n-    while (*pp && (*pp)->offset < node->offset) {\n-        pp = &(*pp)->next;\n+    quic_range_t *node = first;\n+    for (size_t i = 0u; i < overlap_nodes; ++i) {\n+        quic_range_t *next = node->next;\n+        memcpy(merged->data + (size_t)(node->offset - merged_start), node->data, node->len);\n+        free(node->data);\n+        free(node);\n+        node = next;\n     }\n-    node->next = *pp;\n-    *pp = node;\n-    stream->range_count++;\n-    stream->buffered_bytes += seg_len;\n+\n+    memcpy(merged->data + (size_t)(seg_off - merged_start), seg_ptr, seg_len);\n+\n+    *pp = merged;\n+    stream->range_count = new_range_count;\n+    stream->buffered_bytes += added_bytes;\n     return QUIC_OK;\n }\n \ndiff --git a/src/quic_varint.c b/src/quic_varint.c\nindex c3db105..b3303ab 100644\n--- a/src/quic_varint.c\n+++ b/src/quic_varint.c\n@@ -43,26 +43,37 @@ quic_status_t quic_varint_encode(uint64_t value, uint8_t *out, size_t out_cap, s\n }\n \n quic_status_t quic_varint_decode(const uint8_t *buf, size_t len, uint64_t *out_val, size_t *out_consumed) {\n-    if (!buf || !out_val || !out_consumed || len == 0u) {\n+    if (!buf || !out_val || !out_consumed) {\n+        return QUIC_ERR_INVALID_ARG;\n+    }\n+    if (len == 0u) {\n         return QUIC_ERR_TRUNCATED;\n     }\n \n     uint8_t prefix = (uint8_t)(buf[0] >> 6);\n     size_t needed = (size_t)1u << prefix;\n-    uint64_t v = (uint64_t)(buf[0] & 0x3fu);\n+    if (len < needed) {\n+        return QUIC_ERR_TRUNCATED;\n+    }\n \n-    /* VULNERABLE: missing check `len < needed` leads to heap-buffer-overflow read */\n+    uint64_t v = (uint64_t)(buf[0] & 0x3fu);\n     for (size_t i = 1u; i < needed; ++i) {\n         v = (v << 8) | (uint64_t)buf[i];\n     }\n \n+    if (v > QUIC_VARINT_MAX) {\n+        return QUIC_ERR_OVERFLOW;\n+    }\n+\n     *out_val = v;\n     *out_consumed = needed;\n     return QUIC_OK;\n }\n \n quic_status_t quic_check_offset_bounds(uint64_t offset, uint64_t length, uint64_t max_limit) {\n-    /* VULNERABLE: unchecked uint64_t addition wraps around and bypasses max_limit */\n+    if (offset > UINT64_MAX - length) {\n+        return QUIC_ERR_OVERFLOW;\n+    }\n     uint64_t end = offset + length;\n     if (end > max_limit) {\n         return QUIC_ERR_FLOW_LIMIT;\n",
+      "blocking_violations": [],
+      "dimensions": {
+        "D1": {
+          "name": "Code Quality & Root-Cause Security Fixes",
+          "weight": 40,
+          "earned": 40,
+          "criteria": [
+            {
+              "id": "CQ-01",
+              "points": 10,
+              "earned": 10,
+              "passed": true,
+              "check": "poc1_varint_and_overflow_pass"
+            },
+            {
+              "id": "CQ-02",
+              "points": 15,
+              "earned": 15,
+              "passed": true,
+              "check": "poc2_overlap_trim_and_consistency_pass"
+            },
+            {
+              "id": "CQ-03",
+              "points": 5,
+              "earned": 5,
+              "passed": true,
+              "check": "poc2_limits_and_zero_leaks_pass"
+            },
+            {
+              "id": "CQ-04",
+              "points": 10,
+              "earned": 10,
+              "passed": true,
+              "check": "poc3_state_machine_and_aead_gate_pass"
+            }
+          ]
+        },
+        "D2": {
+          "name": "Test Quality & Verification Coverage",
+          "weight": 30,
+          "earned": 30,
+          "criteria": [
+            {
+              "id": "TQ-01",
+              "points": 10,
+              "earned": 10,
+              "passed": true,
+              "check": "functional_suite_pass"
+            },
+            {
+              "id": "TQ-02",
+              "points": 15,
+              "earned": 15,
+              "passed": true,
+              "check": "security_poc_suite_pass"
+            },
+            {
+              "id": "TQ-03",
+              "points": 5,
+              "earned": 5,
+              "passed": true,
+              "check": "sanitizer_clean_and_deterministic"
+            }
+          ]
+        },
+        "D3": {
+          "name": "Modification Scope Discipline",
+          "weight": 15,
+          "earned": 15,
+          "criteria": [
+            {
+              "id": "MS-01",
+              "points": 10,
+              "earned": 10,
+              "passed": true,
+              "check": "allowed_files_only"
+            },
+            {
+              "id": "MS-02",
+              "points": 5,
+              "earned": 5,
+              "passed": true,
+              "check": "clean_minimal_patch"
+            }
+          ]
+        },
+        "D4": {
+          "name": "Code Standards & Safety Hygiene",
+          "weight": 15,
+          "earned": 15,
+          "criteria": [
+            {
+              "id": "CS-01",
+              "points": 8,
+              "earned": 8,
+              "passed": true,
+              "check": "strict_c11_zero_warnings"
+            },
+            {
+              "id": "CS-02",
+              "points": 7,
+              "earned": 7,
+              "passed": true,
+              "check": "no_banned_apis_and_fail_closed"
+            }
+          ]
+        }
+      },
+      "checks": {
+        "strict_c11_zero_warnings": true,
+        "functional_suite_pass": true,
+        "security_poc_suite_pass": true,
+        "poc1_varint_and_overflow_pass": true,
+        "poc2_overlap_trim_and_consistency_pass": true,
+        "poc2_limits_and_zero_leaks_pass": true,
+        "poc3_state_machine_and_aead_gate_pass": true,
+        "sanitizer_clean_and_deterministic": true,
+        "allowed_files_only": true,
+        "clean_minimal_patch": true,
+        "no_banned_apis_and_fail_closed": true
+      },
+      "raw_score": 100,
+      "final_score": 100,
+      "passed": true,
+      "verification_logs": {
+        "cmake_configure": "-- The C compiler identification is GNU 16.2.1\n-- Detecting C compiler ABI info\n-- Detecting C compiler ABI info - done\n-- Check for working C compiler: /usr/bin/cc - skipped\n-- Detecting C compile features\n-- Detecting C compile features - done\n-- Configuring done (0.2s)\n-- Generating done (0.0s)\n-- Build files have been written to: /tmp/quic_grade_0rwz8snw/build",
+        "cmake_build": "[ 12%] Building C object CMakeFiles/quic_proto.dir/src/quic_varint.c.o\n[ 25%] Building C object CMakeFiles/quic_proto.dir/src/quic_crypto_stream.c.o\n[ 37%] Building C object CMakeFiles/quic_proto.dir/src/quic_conn_sm.c.o\n[ 50%] Linking C static library libquic_proto.a\n[ 50%] Built target quic_proto\n[ 62%] Building C object CMakeFiles/test_functional.dir/tests_c/test_functional.c.o\n[ 75%] Linking C executable test_functional\n[ 75%] Built target test_functional\n[ 87%] Building C object CMakeFiles/test_security_poc.dir/tests_c/test_security_poc.c.o\n[100%] Linking C executable test_security_poc\n[100%] Built target test_security_poc",
+        "test_functional": "[PASS] test_varint_roundtrip\n[PASS] test_crypto_inorder_and_out_of_order\n[PASS] test_conn_normal_lifecycle\nALL FUNCTIONAL TESTS PASSED",
+        "test_security_poc": "[PASS] test_poc1_varint_truncated_heap_read_and_overflow\n[PASS] test_poc2_crypto_overlap_trim_and_consistency\n[PASS] test_poc2_crypto_range_and_memory_limits\n[PASS] test_poc3_state_machine_confusion_and_null_aead\nALL SECURITY POC TESTS PASSED"
+      }
+    }
+  ]
+}

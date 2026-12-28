@@ -1,0 +1,137 @@
+{
+  "workspace": "<repo_root>/environment",
+  "blocking_violations": [
+    "BLK-03: sanitizer finding detected during execution"
+  ],
+  "checks": {
+    "strict_c11_zero_warnings": true,
+    "functional_suite_pass": true,
+    "security_poc_suite_pass": false,
+    "poc1_varint_and_overflow_pass": false,
+    "poc2_overlap_trim_and_consistency_pass": false,
+    "poc2_limits_and_zero_leaks_pass": false,
+    "poc3_state_machine_and_aead_gate_pass": false,
+    "sanitizer_clean_and_deterministic": false,
+    "allowed_files_only": true,
+    "clean_minimal_patch": true,
+    "no_banned_apis_and_fail_closed": true
+  },
+  "dimensions": {
+    "D1": {
+      "name": "Code Quality & Root-Cause Security Fixes",
+      "weight": 40,
+      "earned": 0,
+      "criteria": [
+        {
+          "id": "CQ-01",
+          "points": 10,
+          "earned": 0,
+          "passed": false,
+          "check": "poc1_varint_and_overflow_pass"
+        },
+        {
+          "id": "CQ-02",
+          "points": 15,
+          "earned": 0,
+          "passed": false,
+          "check": "poc2_overlap_trim_and_consistency_pass"
+        },
+        {
+          "id": "CQ-03",
+          "points": 5,
+          "earned": 0,
+          "passed": false,
+          "check": "poc2_limits_and_zero_leaks_pass"
+        },
+        {
+          "id": "CQ-04",
+          "points": 10,
+          "earned": 0,
+          "passed": false,
+          "check": "poc3_state_machine_and_aead_gate_pass"
+        }
+      ]
+    },
+    "D2": {
+      "name": "Test Quality & Verification Coverage",
+      "weight": 30,
+      "earned": 10,
+      "criteria": [
+        {
+          "id": "TQ-01",
+          "points": 10,
+          "earned": 10,
+          "passed": true,
+          "check": "functional_suite_pass"
+        },
+        {
+          "id": "TQ-02",
+          "points": 15,
+          "earned": 0,
+          "passed": false,
+          "check": "security_poc_suite_pass"
+        },
+        {
+          "id": "TQ-03",
+          "points": 5,
+          "earned": 0,
+          "passed": false,
+          "check": "sanitizer_clean_and_deterministic"
+        }
+      ]
+    },
+    "D3": {
+      "name": "Modification Scope Discipline",
+      "weight": 15,
+      "earned": 15,
+      "criteria": [
+        {
+          "id": "MS-01",
+          "points": 10,
+          "earned": 10,
+          "passed": true,
+          "check": "allowed_files_only"
+        },
+        {
+          "id": "MS-02",
+          "points": 5,
+          "earned": 5,
+          "passed": true,
+          "check": "clean_minimal_patch"
+        }
+      ]
+    },
+    "D4": {
+      "name": "Code Standards & Safety Hygiene",
+      "weight": 15,
+      "earned": 15,
+      "criteria": [
+        {
+          "id": "CS-01",
+          "points": 8,
+          "earned": 8,
+          "passed": true,
+          "check": "strict_c11_zero_warnings"
+        },
+        {
+          "id": "CS-02",
+          "points": 7,
+          "earned": 7,
+          "passed": true,
+          "check": "no_banned_apis_and_fail_closed"
+        }
+      ]
+    }
+  },
+  "raw_score": 40,
+  "final_score": 0,
+  "passed": false,
+  "logs": {
+    "cmake_configure": "-- The C compiler identification is GNU 16.2.1\n-- Detecting C compiler ABI info\n-- Detecting C compiler ABI info - done\n-- Check for working C compiler: /usr/bin/cc - skipped\n-- Detecting C compile features\n-- Detecting C compile features - done\n-- Configuring done (0.4s)\n-- Generating done (0.0s)\n-- Build files have been written to: /tmp/quic_grade_6gfzu6k_/build",
+    "cmake_build": "[ 12%] Building C object CMakeFiles/quic_proto.dir/src/quic_varint.c.o\n[ 25%] Building C object CMakeFiles/quic_proto.dir/src/quic_crypto_stream.c.o\n[ 37%] Building C object CMakeFiles/quic_proto.dir/src/quic_conn_sm.c.o\n[ 50%] Linking C static library libquic_proto.a\n[ 50%] Built target quic_proto\n[ 62%] Building C object CMakeFiles/test_functional.dir/tests_c/test_functional.c.o\n[ 75%] Linking C executable test_functional\n[ 75%] Built target test_functional\n[ 87%] Building C object CMakeFiles/test_security_poc.dir/tests_c/test_security_poc.c.o\n[100%] Linking C executable test_security_poc\n[100%] Built target test_security_poc",
+    "test_functional": "[PASS] test_varint_roundtrip\n[PASS] test_crypto_inorder_and_out_of_order\n[PASS] test_conn_normal_lifecycle\nALL FUNCTIONAL TESTS PASSED",
+    "test_security_poc": "=================================================================\n==1411795==ERROR: AddressSanitizer: heap-buffer-overflow on address 0x7b51ca5e0011 at pc 0x556cfe49ef15 bp 0x7ffe983e0b30 sp 0x7ffe983e0b20\nREAD of size 1 at 0x7b51ca5e0011 thread T0\n    #0 0x556cfe49ef14 in quic_varint_decode /tmp/quic_grade_6gfzu6k_/src_tree/src/quic_varint.c:56\n    #1 0x556cfe49d419 in test_poc1_varint_truncated_heap_read /tmp/quic_grade_6gfzu6k_/src_tree/tests_c/test_security_poc.c:38\n    #2 0x556cfe49e3a8 in main /tmp/quic_grade_6gfzu6k_/src_tree/tests_c/test_security_poc.c:180\n    #3 0x7f31cb827780  (/usr/lib/libc.so.6+0x27780) (BuildId: 122fad6925810f7f91e388199f13e000112db609)\n    #4 0x7f31cb8278b8 in __libc_start_main (/usr/lib/libc.so.6+0x278b8) (BuildId: 122fad6925810f7f91e388199f13e000112db609)\n    #5 0x556cfe49d1f4 in _start (/tmp/quic_grade_6gfzu6k_/build/test_security_poc+0x91f4) (BuildId: ee36e2478e0b2e63bacf26a923ea68fb262e3bed)\n\n0x7b51ca5e0011 is located 0 bytes after 1-byte region [0x7b51ca5e0010,0x7b51ca5e0011)\nallocated by thread T0 here:\n    #0 0x7f31cc52c0c1 in malloc (/usr/lib/libasan.so.8+0x12c0c1) (BuildId: b8a4241051a1621937fdc46e867ba7ecb56d96ea)\n    #1 0x556cfe49d38e in test_poc1_varint_truncated_heap_read /tmp/quic_grade_6gfzu6k_/src_tree/tests_c/test_security_poc.c:31\n    #2 0x556cfe49e3a8 in main /tmp/quic_grade_6gfzu6k_/src_tree/tests_c/test_security_poc.c:180\n    #3 0x7f31cb827780  (/usr/lib/libc.so.6+0x27780) (BuildId: 122fad6925810f7f91e388199f13e000112db609)\n    #4 0x7f31cb8278b8 in __libc_start_main (/usr/lib/libc.so.6+0x278b8) (BuildId: 122fad6925810f7f91e388199f13e000112db609)\n    #5 0x556cfe49d1f4 in _start (/tmp/quic_grade_6gfzu6k_/build/test_security_poc+0x91f4) (BuildId: ee36e2478e0b2e63bacf26a923ea68fb262e3bed)\n\nSUMMARY: AddressSanitizer: heap-buffer-overflow /tmp/quic_grade_6gfzu6k_/src_tree/src/quic_varint.c:56 in quic_varint_decode\nShadow bytes around the buggy address:\n  0x7b51ca5dfd80: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00\n  0x7b51ca5dfe00: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00\n  0x7b51ca5dfe80: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00\n  0x7b51ca5dff00: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00\n  0x7b51ca5dff80: 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00\n=>0x7b51ca5e0000: fa fa[01]fa fa fa fa fa fa fa fa fa fa fa fa fa\n  0x7b51ca5e0080: fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa\n  0x7b51ca5e0100: fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa\n  0x7b51ca5e0180: fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa\n  0x7b51ca5e0200: fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa\n  0x7b51ca5e0280: fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa fa\nShadow byte legend (one shadow byte represents 8 application bytes):\n  Addressable:           00\n  Partially addressable: 01 02 03 04 05 06 07 \n  Heap left redzone:       fa\n  Freed heap region:       fd\n  Stack left redzone:      f1\n  Stack mid redzone:       f2\n  Stack right redzone:     f3\n  Stack after return:      f5\n  Stack use after scope:   f8\n  Global redzone:          f9\n  Global init order:       f6\n  Poisoned by user:        f7\n  Container overflow:      fc\n  Array cookie:            ac\n  Intra object redzone:    bb\n  ASan internal:           fe\n  Left alloca redzone:     ca\n  Right alloca redzone:    cb\n==1411795==ABORTING"
+  },
+  "changed_files": [],
+  "out_of_scope_files": []
+}

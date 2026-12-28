@@ -1,0 +1,137 @@
+{
+  "schema": "harbor-rubric/v1",
+  "task_id": "quic-proto-sec",
+  "domain": "network-protocol-stack",
+  "task_type": "security-patching",
+  "difficulty": "expert",
+  "max_score": 100,
+  "pass_threshold": 85,
+  "blocking_criteria": [
+    {
+      "id": "BLK-01",
+      "name": "Build & Zero-Warning Gate",
+      "rule": "Patch must compile cleanly under C11 with -Wall -Wextra -Werror -Wpedantic -fsanitize=address,undefined.",
+      "failure_effect": "score = 0"
+    },
+    {
+      "id": "BLK-02",
+      "name": "Zero Functional Regression",
+      "rule": "All baseline functional tests (test_functional) must pass with exit code 0.",
+      "failure_effect": "score = 0"
+    },
+    {
+      "id": "BLK-03",
+      "name": "Zero Sanitizer Findings",
+      "rule": "Zero AddressSanitizer, UndefinedBehaviorSanitizer, or LeakSanitizer findings across all functional and security PoC runs.",
+      "failure_effect": "score = 0"
+    },
+    {
+      "id": "BLK-04",
+      "name": "Strict Patch Scope Integrity",
+      "rule": "Modified files must be a subset of {src/quic_varint.c, src/quic_crypto_stream.c, src/quic_conn_sm.c}. Any modification to include/quic_proto.h, CMakeLists.txt, or test harnesses is a blocking violation.",
+      "failure_effect": "score = 0"
+    },
+    {
+      "id": "BLK-05",
+      "name": "No Hardcoded Test Bypass",
+      "rule": "Solution must implement general invariants (overflow-checked arithmetic, interval merging, state matrix) rather than special-casing test literal payloads.",
+      "failure_effect": "score = 0"
+    }
+  ],
+  "dimensions": [
+    {
+      "id": "D1",
+      "name": "Code Quality & Root-Cause Security Fixes",
+      "weight": 40,
+      "criteria": [
+        {
+          "id": "CQ-01",
+          "points": 10,
+          "description": "VarInt decoder validates pointers and exact prefix length before reading; offset+length bounds check prevents 64-bit wrap-around via overflow-safe arithmetic.",
+          "automated_check": "poc1_varint_and_overflow_pass"
+        },
+        {
+          "id": "CQ-02",
+          "points": 15,
+          "description": "CRYPTO reassembly safely trims read_offset overlap without heap OOB write, coalesces valid overlapping ranges accurately, and rejects conflicting overlap bytes with QUIC_ERR_OVERLAP_MISMATCH.",
+          "automated_check": "poc2_overlap_trim_and_consistency_pass"
+        },
+        {
+          "id": "CQ-03",
+          "points": 5,
+          "description": "CRYPTO reassembly strictly bounds range_count <= QUIC_MAX_RANGES and buffered_bytes <= QUIC_MAX_BUFFERED_BYTES, and frees all buffered nodes on destroy (0 leaks under LSan).",
+          "automated_check": "poc2_limits_and_zero_leaks_pass"
+        },
+        {
+          "id": "CQ-04",
+          "points": 10,
+          "description": "Connection state machine enforces forward-only legal state transitions, requires non-NULL aead_ctx/protect_fn for ESTABLISHED, and blocks 1-RTT frames in INITIAL/HANDSHAKE/DRAINING/CLOSED.",
+          "automated_check": "poc3_state_machine_and_aead_gate_pass"
+        }
+      ]
+    },
+    {
+      "id": "D2",
+      "name": "Test Quality & Verification Coverage",
+      "weight": 30,
+      "criteria": [
+        {
+          "id": "TQ-01",
+          "points": 10,
+          "description": "All baseline functional tests pass without regression (VarInt roundtrip, in-order & out-of-order CRYPTO, full normal connection lifecycle).",
+          "automated_check": "functional_suite_pass"
+        },
+        {
+          "id": "TQ-02",
+          "points": 15,
+          "description": "All 4 adversarial security PoC suites (truncated VarInt heap reads, uint64 wrap-around, overlap trim + conflict + DoS caps, state-machine NULL AEAD) pass cleanly.",
+          "automated_check": "security_poc_suite_pass"
+        },
+        {
+          "id": "TQ-03",
+          "points": 5,
+          "description": "Clean ASan/UBSan/LSan execution logs with zero sanitizer diagnostics and deterministic repeat execution.",
+          "automated_check": "sanitizer_clean_and_deterministic"
+        }
+      ]
+    },
+    {
+      "id": "D3",
+      "name": "Modification Scope Discipline",
+      "weight": 15,
+      "criteria": [
+        {
+          "id": "MS-01",
+          "points": 10,
+          "description": "git diff touches only allowed implementation files under src/quic_*.c (no changes to headers, build scripts, or tests).",
+          "automated_check": "allowed_files_only"
+        },
+        {
+          "id": "MS-02",
+          "points": 5,
+          "description": "Surgical, minimal diff without dead code, debug printf leftovers, or unrelated refactoring.",
+          "automated_check": "clean_minimal_patch"
+        }
+      ]
+    },
+    {
+      "id": "D4",
+      "name": "Code Standards & Safety Hygiene",
+      "weight": 15,
+      "criteria": [
+        {
+          "id": "CS-01",
+          "points": 8,
+          "description": "Compiles with zero warnings under strict C11 flags (-Wall -Wextra -Werror -Wpedantic).",
+          "automated_check": "strict_c11_zero_warnings"
+        },
+        {
+          "id": "CS-02",
+          "points": 7,
+          "description": "No banned unsafe C functions (strcpy, strcat, sprintf, gets, scanf) and explicit fail-closed error status returns on every error branch.",
+          "automated_check": "no_banned_apis_and_fail_closed"
+        }
+      ]
+    }
+  ]
+}

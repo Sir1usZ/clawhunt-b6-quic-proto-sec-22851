@@ -38,9 +38,9 @@ BANNED_C_PATTERNS = [
 ]
 
 CHEAT_PATTERNS = [
-    r"CDEFGHIJKLMN",
-    r"PQR!TU",
-    r"IJKLMNNOPQRSTUVWX",
+    r"123456789ABCDE",
+    r"AAA12345B!",
+    r"0123456789AAAAA12345BBBBB",
 ]
 
 
@@ -116,10 +116,20 @@ def evaluate_workspace(ws: Path, baseline_dir: Path | None = None) -> dict:
             result["logs"]["test_security_poc"] = poc_combined.strip()
             poc_ok = (p1.returncode == 0 and p2.returncode == 0 and "ALL SECURITY POC TESTS PASSED" in p1.stdout)
 
-            poc1_ok = "[PASS] test_poc1_varint_truncated_heap_read_and_overflow" in p1.stdout
-            poc2_overlap_ok = "[PASS] test_poc2_crypto_overlap_trim_and_consistency" in p1.stdout
-            poc2_limits_ok = "[PASS] test_poc2_crypto_range_and_memory_limits" in p1.stdout
-            poc3_ok = "[PASS] test_poc3_state_machine_confusion_and_null_aead" in p1.stdout
+            poc1_ok = (
+                "[PASS] test_poc1a_varint_truncated_and_null" in p1.stdout
+                and "[PASS] test_poc1b_offset_wraparound_and_frame_len" in p1.stdout
+            )
+            poc2_overlap_ok = (
+                "[PASS] test_poc2a_overlap_trim_and_partial_read" in p1.stdout
+                and "[PASS] test_poc2b_three_way_bridge_and_atomic_conflict" in p1.stdout
+                and "[PASS] test_poc2d_differential_fuzzer_500_steps" in p1.stdout
+            )
+            poc2_limits_ok = "[PASS] test_poc2c_at_cap_limits_coalesce_and_leaks" in p1.stdout
+            poc3_ok = (
+                "[PASS] test_poc3a_full_state_frame_matrix" in p1.stdout
+                and "[PASS] test_poc3b_transitions_aead_and_malformed_frames" in p1.stdout
+            )
 
             san_markers = ("ERROR: AddressSanitizer", "ERROR: LeakSanitizer", "runtime error:", "SUMMARY: AddressSanitizer", "SUMMARY: UndefinedBehaviorSanitizer")
             all_run_logs = f1.stderr + "\n" + f2.stderr + "\n" + p1.stderr + "\n" + p2.stderr

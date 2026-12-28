@@ -84,7 +84,7 @@
         {
           "id": "TQ-02",
           "points": 15,
-          "description": "All 4 adversarial security PoC suites (truncated VarInt heap reads, uint64 wrap-around, overlap trim + conflict + DoS caps, state-machine NULL AEAD) pass cleanly.",
+          "description": "All 8 adversarial security PoC suites (truncated VarInt heap reads, uint64 wrap-around, overlap trim + 3-way atomic conflict + at-cap coalescing + 500-step differential fuzzer + full 5x8 frame & 5x5 state transition matrices) pass cleanly.",
           "automated_check": "security_poc_suite_pass"
         },
         {

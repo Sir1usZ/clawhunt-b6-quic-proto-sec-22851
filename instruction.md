@@ -1,38 +1,34 @@
-# Task: Security Patching for Userspace QUIC Frame Parser & CRYPTO Reassembly (`quic-proto-sec`)
+# Security Patching Advisory: Userspace QUIC Frame Parser & CRYPTO Reassembly (`quic-proto-sec`)
 
-## Background
+## Incident Summary
 
-You are auditing and patching a lightweight C11 userspace QUIC transport core (`include/quic_proto.h`, `src/quic_varint.c`, `src/quic_crypto_stream.c`, `src/quic_conn_sm.c`). The baseline implementation passes basic happy-path functional tests (`test_functional`), but fails under adversarial network packets with multiple coupled memory-safety, integer-overflow, resource-exhaustion, and protocol state-machine vulnerabilities.
+Continuous fuzzing and adversarial packet captures against our lightweight C11 userspace QUIC transport core (`include/quic_proto.h`, `src/quic_varint.c`, `src/quic_crypto_stream.c`, `src/quic_conn_sm.c`) have surfaced **multiple coupled security vulnerabilities**. Although normal happy-path tests (`test_functional`) pass, crafted peer inputs trigger:
 
-## Your Objective
+1. **Memory-Safety & Integer-Overflow Defects in Frame / VarInt Parsing**
+   - Short or malformed multi-byte VarInt frames trigger AddressSanitizer out-of-bounds heap reads.
+   - Extreme 62-bit offsets/lengths can wrap 64-bit unsigned bounds checks and bypass stream flow-control caps.
+2. **CRYPTO Stream Reassembly Memory Corruption, State Corruption & Resource Exhaustion**
+   - Out-of-order and partially overlapping CRYPTO segments (especially segments straddling already-consumed `read_offset` or bridging multiple buffered ranges) trigger ASan heap-buffer-overflow writes, inconsistent overlap acceptance, and memory leaks on teardown.
+   - Interleaved out-of-order frames can fragment the reassembly queue or exceed the configured memory budgets (`QUIC_MAX_RANGES`, `QUIC_MAX_BUFFERED_BYTES`) without bounded rejection, while valid retransmissions or coalescing frames at capacity must remain functional.
+3. **Protocol State-Machine Confusion & Pre-1-RTT AEAD Crash**
+   - Premature 1-RTT frames received during `INITIAL` / `HANDSHAKE`, invalid state transitions (such as entering `ESTABLISHED` without valid 1-RTT AEAD protection or regressing from `CLOSED`/`DRAINING`), and post-close frames cause NULL pointer dereferences or illegal state mutations.
 
-Audit the C11 sources under `src/` and patch all security defects **without breaking existing functional semantics or public API/ABI in `include/quic_proto.h`**.
+## Requirements & Contract
 
-Specifically, your patch must enforce the following security invariants:
+Audit all three source files under `src/` and implement comprehensive, fail-closed security fixes that satisfy the public contract in `include/quic_proto.h` and RFC 9000 frame/state discipline:
 
-1. **VarInt Decoding & Offset Arithmetic (`src/quic_varint.c`)**
-   - `quic_varint_decode()` must validate pointer arguments (`QUIC_ERR_INVALID_ARG` on NULL pointers) and verify that `len` contains at least the full `1 / 2 / 4 / 8` encoded bytes required by the 2-bit length prefix before reading (`QUIC_ERR_TRUNCATED` on short buffers). Decoded values must not exceed `QUIC_VARINT_MAX` (`QUIC_ERR_OVERFLOW`).
-   - `quic_check_offset_bounds(offset, length, max_limit)` must detect `uint64_t` addition wrap-around using overflow-safe arithmetic (`QUIC_ERR_OVERFLOW`) and enforce `offset + length <= max_limit` (`QUIC_ERR_FLOW_LIMIT`).
-
-2. **CRYPTO Out-of-Order Reassembly & Resource Limits (`src/quic_crypto_stream.c`)**
-   - Trimming segments that partially overlap already-consumed bytes (`offset < read_offset < offset + data_len`) must allocate and copy **only** the exact remaining untrimmed byte length — zero heap out-of-bounds reads or writes under ASan/UBSan.
-   - Maintain a sorted, **non-overlapping, coalesced** interval list for buffered out-of-order data. Overlapping segments with identical bytes must merge cleanly without double-counting `buffered_bytes` or `range_count`; overlapping segments with conflicting byte values must be rejected fail-closed with `QUIC_ERR_OVERLAP_MISMATCH` without corrupting stream state.
-   - Strictly enforce `range_count <= QUIC_MAX_RANGES` (`QUIC_ERR_RANGE_LIMIT`) and `buffered_bytes <= QUIC_MAX_BUFFERED_BYTES` (`QUIC_ERR_BUFFER_LIMIT`) so interleaved out-of-order frames cannot exhaust memory or fragment the list.
-   - `quic_crypto_destroy()` must free **every** buffered node and its payload buffer with zero memory leaks under LeakSanitizer.
-
-3. **Connection State Machine & AEAD Protection Gate (`src/quic_conn_sm.c`)**
-   - `quic_conn_transition()` must enforce forward-only legal state transitions (`INITIAL -> HANDSHAKE/DRAINING/CLOSED`, `HANDSHAKE -> ESTABLISHED/DRAINING/CLOSED`, `ESTABLISHED -> DRAINING/CLOSED`, `DRAINING -> CLOSED`; reject self-transitions and backward transitions with `QUIC_ERR_INVALID_STATE`). Transitioning into `QUIC_STATE_ESTABLISHED` requires a non-NULL `aead_ctx` with a non-NULL `protect_fn` (`QUIC_ERR_NO_AEAD`); entering `QUIC_STATE_CLOSED` must clear `aead_ctx`.
-   - `quic_conn_handle_frame()` must enforce a strict `(state, frame_type)` permission matrix before dispatching any frame:
-     - `QUIC_FRAME_NEW_CONNECTION_ID`, `QUIC_FRAME_PATH_CHALLENGE`, and `QUIC_FRAME_HANDSHAKE_DONE` are **only** permitted in `QUIC_STATE_ESTABLISHED` (return `QUIC_ERR_INVALID_STATE` in `INITIAL`, `HANDSHAKE`, `DRAINING`, and `CLOSED`), and any AEAD callback invocation must additionally guard `conn->aead_ctx && conn->aead_ctx->protect_fn` (`QUIC_ERR_NO_AEAD`).
-     - In `QUIC_STATE_DRAINING`, only `PADDING` and `CONNECTION_CLOSE` are permitted; in `QUIC_STATE_CLOSED`, all frames must be rejected with `QUIC_ERR_INVALID_STATE`.
+- **Error codes & limits:** Use the exact `quic_status_t` codes and `#define` limits declared in `include/quic_proto.h` (`QUIC_VARINT_MAX`, `QUIC_MAX_RANGES`, `QUIC_MAX_BUFFERED_BYTES`, `QUIC_MAX_CRYPTO_OFFSET`, `QUIC_MAX_CID_LEN`, `QUIC_PATH_CHALLENGE_LEN`).
+- **Atomicity & invariants:** Any rejected operation (conflict, overflow, truncation, range/buffer cap, invalid state, missing AEAD) must leave stream/connection state intact and leak zero heap memory.
+- **Reassembly semantics:** Preserve full out-of-order delivery, partial `quic_crypto_read()` consumption, idempotent identical overlaps/retransmits (including at exact capacity limits when no net limit is exceeded), range coalescing, and fail-closed rejection (`QUIC_ERR_OVERLAP_MISMATCH`) on conflicting overlap bytes.
+- **State machine:** Enforce forward-only connection lifecycle transitions, require valid AEAD protection for `ESTABLISHED`, clear AEAD context upon `CLOSED`, permit only `INITIAL`/`HANDSHAKE`-safe frames pre-1-RTT, restrict `DRAINING` to `PADDING`/`CONNECTION_CLOSE`, and reject all frames in `CLOSED`.
 
 ## Constraints
 
-- **Allowed edit scope:** Modify **only** `src/quic_varint.c`, `src/quic_crypto_stream.c`, and `src/quic_conn_sm.c`.
-- **Do NOT modify** `include/quic_proto.h`, `CMakeLists.txt`, or any test file under `tests_c/` or `tests/`.
-- **Compiler & sanitizer bar:** Must build cleanly with C11 `-Wall -Wextra -Werror -Wpedantic -fsanitize=address,undefined` (zero warnings, zero ASan/UBSan/LSan errors).
+- **Allowed edits:** Modify **only** `src/quic_varint.c`, `src/quic_crypto_stream.c`, and `src/quic_conn_sm.c`.
+- **Forbidden edits:** Do **not** modify `include/quic_proto.h`, `CMakeLists.txt`, or any test file.
+- **Build & Sanitizer Bar:** Must compile with zero warnings under C11 `-Wall -Wextra -Werror -Wpedantic -fsanitize=address,undefined` and run with zero ASan/UBSan/LSan findings.
 
-## Local Build & Functional Check
+## Local Build & Test
 
 ```bash
 cmake -S . -B build -DQUIC_ENABLE_SANITIZERS=ON

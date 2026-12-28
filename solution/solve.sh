@@ -430,6 +430,9 @@ quic_status_t quic_conn_handle_frame(quic_conn_t *conn, const uint8_t *frame, si
     if (!conn || !frame || frame_len == 0u) {
         return QUIC_ERR_INVALID_ARG;
     }
+    if (conn->state == QUIC_STATE_CLOSED) {
+        return QUIC_ERR_INVALID_STATE;
+    }
 
     uint64_t ftype_val = 0u;
     size_t pos = 0u;
